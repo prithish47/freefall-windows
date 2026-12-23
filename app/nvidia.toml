@@ -1,0 +1,14 @@
+provider = "openai-compatible:nvidia/nemotron-3.5-super-vl-120b-a12b"
+decider = "local"
+stt = "off"
+grounder = ""
+app_notes = false
+max_turns = 12
+max_tokens = 4096
+max_seconds = 240.0
+
+[base_urls]
+openai-compatible = "https://integrate.api.nvidia.com/v1"
+
+[keys]
+openai-compatible = "NVIDIA_API_KEY"

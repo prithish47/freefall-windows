@@ -20,7 +20,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
+Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The React desktop application is documented in [app/README.md](app/README.md).
 
 ## The merge gate: `make ci`
 
@@ -34,7 +34,7 @@ cargo commands). It stops at the first problem:
 | Schema | `make ci-schema` | the protocol schema is valid, its examples validate, the brain's frames match it |
 | Python | `make ci-python` | every test, with line coverage at or above the floor in the Makefile (macOS) |
 | Rust | `make ci-rust` | `cargo clippy -D warnings` (also for the Windows backends), every client test |
-| Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
+| Desktop | `make ci-desktop` | locked npm install, React production build and dependency audit |
 | Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
 
 `make fmt` formats Python and Rust and applies the safe lint fixes. The tools

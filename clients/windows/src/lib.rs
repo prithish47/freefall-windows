@@ -62,6 +62,13 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args == ["--list-apps"] {
+        for name in win::list_apps() {
+            println!("{name}");
+        }
+        return 0;
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -74,7 +81,8 @@ pub fn main() -> i32 {
         // --fake never starts a brain: it is the Start menu entry's check
         // for one that already answers.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
+        let controls = a.desktop.then(desktop_controls);
+        runner::run_with_controls(CLIENT_NAME, &a, backends, RunHooks::fake(), controls, print).map_err(explain)
     } else {
         run_real(&a, print)
     };
@@ -135,7 +143,9 @@ pub fn explain(error: String) -> String {
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let controls = a.desktop.then(desktop_controls);
+    let stop = controls.as_ref().map(|c| c.stop.clone());
+    let backends = win::backends_with_stop(target, a.mode == freefall_client_core::protocol::Mode::Background, stop)?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -146,7 +156,38 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token,
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    runner::run_with_controls(CLIENT_NAME, a, backends, hooks, controls, output)
+}
+
+#[cfg(windows)]
+fn desktop_controls() -> runner::DesktopControls {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let pipe = freefall_client_core::desktop::DesktopPipe::start();
+    let stop = pipe.stop_flag();
+    let confirm = Box::new(move |request: &freefall_client_core::protocol::ConfirmRequest| {
+        // Capture only the local foreground handle, no window data. After the
+        // launcher dismisses a confirmation, the original window must be back
+        // in front before a previously proposed click or key can be approved.
+        let before = unsafe { GetForegroundWindow() };
+        if before.0.is_null() || !pipe.ask(request) {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline {
+            if unsafe { GetForegroundWindow() } == before {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
+    runner::DesktopControls { stop, confirm }
+}
+
+#[cfg(not(windows))]
+fn desktop_controls() -> runner::DesktopControls {
+    unreachable!("desktop argument is Windows-only")
 }
 
 #[cfg(not(windows))]

@@ -6,6 +6,10 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -89,6 +93,7 @@ fn another_freefall(error: String) -> String {
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
 /// A key name as the planner reads it: Return or Space, under any alias.
 fn submit_key(key: &str) -> Option<&'static str> {
@@ -192,6 +197,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    desktop_stop: Option<Arc<AtomicBool>>,
+    desktop_confirm: Option<ConfirmHandler>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -229,6 +236,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            desktop_stop: None,
+            desktop_confirm: None,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -245,6 +254,15 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    pub fn stop_reason(&self) -> Option<&str> {
+        self.arbiter.kill.reason()
+    }
+
+    pub fn set_desktop_controls(&mut self, stop: Arc<AtomicBool>, confirm: ConfirmHandler) {
+        self.desktop_stop = Some(stop);
+        self.desktop_confirm = Some(confirm);
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -490,7 +508,19 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = if let Some(mut ask) = self.desktop_confirm.take() {
+                    // A modal must never appear while an agent holds input down.
+                    // If releasing changed the proposed action, require a fresh command.
+                    let released = self.release_input();
+                    let answer = !self.stopped && released.is_empty() && ask(r);
+                    // The approval dialog itself uses input. Keep it outside the
+                    // desktop takeover check, while Esc twice and Stop still win.
+                    self.poll_user()?;
+                    self.desktop_confirm = Some(ask);
+                    answer && !self.stopped
+                } else {
+                    self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped
+                };
                 // The summary is the line asked about: a typed value prints as its length.
                 self.log
                     .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
@@ -674,15 +704,14 @@ impl<T: Transport> Client<T> {
     /// last element line focused one, it has keyboard focus, or the last
     /// click landed in one. Reads roles, frames and focus only (no value).
     /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
-    /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// to read it for counts as a password field. In desktop Drive mode, only
+    /// the focus password flag and its ancestors are checked locally.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
         }
         let Some(target) = self.binding() else {
-            return true;
+            return self.b.ax.focused_secure().unwrap_or(true);
         };
         let (clicked, m) = match self.clicked {
             Some((p, m)) => (Some(p), m),
@@ -735,6 +764,17 @@ impl<T: Transport> Client<T> {
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
+        if self.stopped {
+            return Ok(Decision::KillAll);
+        }
+        if self
+            .desktop_stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::SeqCst))
+        {
+            self.arbiter.kill.trigger("Stopped by user");
+            return self.interrupt(Decision::KillAll);
+        }
         let events = match self.monitor.as_mut() {
             Some(m) => m(),
             None => return Ok(Decision::Ignore),
@@ -871,8 +911,19 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
-        let d = self.arbiter.observe(e, busy);
+        let desktop_drive = self.cfg.mode == Mode::Drive && self.desktop_confirm.is_some();
+        let busy = interrupts && (desktop_drive || !self.queue.is_empty() || !self.b.input.held().is_empty());
+        let mut d = self.arbiter.observe(e, busy);
+        if desktop_drive && d == Decision::Interrupt {
+            // A user interacting during a model turn can invalidate the screen
+            // the next command was based on. End the desktop task, even idle.
+            self.arbiter.kill.trigger("User took control");
+            d = Decision::KillAll;
+        }
+        self.interrupt(d)
+    }
+
+    fn interrupt(&mut self, d: Decision) -> Result<Decision, String> {
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
@@ -935,6 +986,27 @@ impl<T: Transport> Drop for Client<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_drive_stops_on_user_takeover_even_between_commands() {
+        let (transport, _brain) = crate::transport::mem_pair();
+        let (backends, _) = crate::fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/test");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let mut client = Client::new(cfg, transport, backends);
+        client.set_desktop_controls(Arc::new(AtomicBool::new(false)), Box::new(|_| false));
+        let decision = client
+            .on_user_event(UserEvent {
+                kind: crate::safety::UserEventKind::MouseDown,
+                tag: 0,
+                t: 1.0,
+            })
+            .unwrap();
+        assert_eq!(decision, Decision::KillAll);
+        assert!(client.stopped());
+        assert_eq!(client.stop_reason(), Some("User took control"));
+    }
 
     #[test]
     fn a_refusal_hint_needs_one_unambiguous_input_family() {

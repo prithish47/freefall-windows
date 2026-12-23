@@ -43,13 +43,47 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     )
 }
 
+/// Executable names of visible applications for the desktop app's picker.
+/// Use the same process identity and Store app ownership rules as Private mode.
+pub fn list_apps() -> Vec<String> {
+    use std::collections::BTreeMap;
+
+    let raws = probe::raw_windows();
+    let start_time = probe::memo_start_time();
+    let windows = winlist::window_infos(&raws, &start_time);
+    let mut apps = BTreeMap::new();
+    for window in raws
+        .iter()
+        .filter(|w| w.on_screen() && !w.tool && !winlist::is_shell_window(&w.class))
+    {
+        let (pid, _) = winlist::owner(window);
+        let Some(path) = probe::image_path(pid) else { continue };
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+        if freefall_client_core::privacy::is_password_manager(file, &probe::title(window.hwnd))
+            || winlist::find_target(&windows, file, &probe::image_path).is_err()
+        {
+            continue;
+        }
+        apps.insert(file.to_ascii_lowercase(), file.to_string());
+    }
+    apps.into_values().collect()
+}
+
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+    backends_with_stop(target, background, None)
+}
+
+pub fn backends_with_stop(
+    target: Option<TargetBinding>,
+    background: bool,
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture::WinCapture::new(target)?),
         ax: Box::new(ax::WinAx::new(background)?),
-        input: Box::new(input::WinInput::default()),
+        input: Box::new(input::WinInput::with_stop(stop)),
         probe: Box::new(probe::WinProbe),
     })
 }

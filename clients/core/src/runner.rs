@@ -14,6 +14,7 @@
 //! captured or touched. Without `--fake` the OS backends are used once they
 //! exist. A headless client denies every confirmation.
 
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
@@ -23,7 +24,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +38,9 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// The Windows desktop launcher obtained explicit graphical consent and
+    /// keeps a private stdin control channel open for Stop and confirmations.
+    pub desktop: bool,
     /// Send password manager windows as they are (`--show-password-managers`);
     /// by default every frame blacks them out.
     pub show_password_managers: bool,
@@ -51,6 +55,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        desktop: false,
         show_password_managers: false,
     };
     let mut it = args.iter();
@@ -64,21 +69,25 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--desktop" => a.desktop = true,
             "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
+    // Drive continues to be refused for the headless entry point. The desktop
+    // variant additionally requires a verified owner and live control channel.
+    if a.mode == Mode::Drive && !a.desktop {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    }
+    if a.desktop
+        && (!cfg!(windows)
+            || !a.yes
+            || a.show_password_managers
+            || a.text.is_none()
+            || !matches!(a.mode, Mode::Drive | Mode::DryRun))
+    {
+        return Err("desktop mode requires Windows, explicit consent, a task and password-manager masking".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -212,7 +221,23 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_controls(client_name, a, backends, hooks, None, output)
+}
+
+pub struct DesktopControls {
+    pub stop: Arc<AtomicBool>,
+    pub confirm: ConfirmHandler,
+}
+
+pub fn run_with_controls(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    desktop: Option<DesktopControls>,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -224,7 +249,14 @@ pub fn run_with_output(
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
+    if a.desktop != desktop.is_some() || (a.desktop && (!verified || cfg.platform.as_deref() != Some("windows"))) {
+        return Err("desktop tasks require a verified Windows launcher and its control channel".into());
+    }
+    if a.mode == Mode::Drive && !a.desktop {
+        return Err("drive requires desktop consent".into());
+    }
     cfg.mode = a.mode;
+    cfg.drive_consent = a.mode == Mode::Drive && a.desktop && verified;
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
@@ -247,6 +279,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(control) = desktop {
+        c.set_desktop_controls(control.stop, control.confirm);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -270,6 +305,13 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
+    if a.desktop {
+        c.poll_user()?;
+        if c.stopped() {
+            output(format!("stopped: {}", c.stop_reason().unwrap_or("Stopped by user")));
+            return Ok(());
+        }
+    }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
@@ -281,7 +323,11 @@ pub fn run_with_output(
     }
     c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = if a.desktop {
+        wait_for_task_progress(&mut c, Duration::from_secs(a.seconds), || start.elapsed(), &mut output)
+    } else {
+        wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -293,11 +339,13 @@ pub fn run_with_output(
             r.error.as_deref().unwrap_or_default()
         ));
     }
-    for s in &c.said {
-        output(format!("say: {s}"));
+    if !a.desktop {
+        for s in &c.said {
+            output(format!("say: {s}"));
+        }
     }
     if c.stopped() {
-        output("stopped: Esc pressed twice".into());
+        output(format!("stopped: {}", c.stop_reason().unwrap_or("Stopped by user")));
     }
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));
@@ -340,7 +388,16 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
+    elapsed: impl FnMut() -> Duration,
+) -> Result<(), String> {
+    wait_for_task_progress(c, budget, elapsed, &mut |_| {})
+}
+
+fn wait_for_task_progress<T: Transport>(
+    c: &mut Client<T>,
+    budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    output: &mut dyn FnMut(String),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -353,6 +410,11 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        match &event {
+            Some(BrainEvent::Label(label)) => output(format!("desktop.status: {}", label.label)),
+            Some(BrainEvent::Say(say)) => output(format!("say: {}", say.text)),
+            _ => {}
+        }
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }

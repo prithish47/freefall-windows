@@ -6,6 +6,10 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use freefall_client_core::backend::Input;
@@ -13,14 +17,15 @@ use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromWindow, ScreenToClient};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    GA_ROOT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowThreadProcessId, PostMessageW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -33,6 +38,7 @@ use crate::winlist;
 #[derive(Default)]
 pub struct WinInput {
     held: Held,
+    stop: Option<Arc<AtomicBool>>,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
 }
@@ -44,6 +50,31 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
 /// The window is the bound instance's (same pid, same start time).
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+}
+
+/// A window must be on the captured primary display and visible to the agent.
+/// The password-manager mask is retained as an input guard as well.
+fn desktop_window_allowed(window: HWND) -> bool {
+    if window.0.is_null() {
+        return false;
+    }
+    // SAFETY: plain window and monitor queries; no input is posted here.
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    if root.0.is_null() {
+        return false;
+    }
+    let (primary, actual) = unsafe {
+        (
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONULL),
+            MonitorFromWindow(root, MONITOR_DEFAULTTONULL),
+        )
+    };
+    if primary.0.is_null() || primary != actual {
+        return false;
+    }
+    let (pid, _) = probe::owner_of(root);
+    probe::image_path(pid)
+        .is_some_and(|path| !freefall_client_core::privacy::is_password_manager(&path, &probe::title(root.0 as isize)))
 }
 
 /// The target's control that takes keys: the thread's focus window; when
@@ -210,7 +241,17 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 }
 
 impl WinInput {
+    pub fn with_stop(stop: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            stop,
+            ..Self::default()
+        }
+    }
+
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::SeqCst)) {
+            return Err("interrupted: desktop stop requested".into());
+        }
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
@@ -243,19 +284,57 @@ impl WinInput {
                 &on_target,
                 owned_by(front, target),
             )?;
+        } else if self.stop.is_some() {
+            let mut cursor = POINT::default();
+            let (width, height, front) = unsafe {
+                GetCursorPos(&mut cursor).map_err(err("cursor"))?;
+                (
+                    GetSystemMetrics(SM_CXSCREEN),
+                    GetSystemMetrics(SM_CYSCREEN),
+                    GetForegroundWindow(),
+                )
+            };
+            let allowed = |x: f64, y: f64| {
+                if x < 0.0 || y < 0.0 || x >= width as f64 || y >= height as f64 {
+                    return false;
+                }
+                desktop_window_allowed(unsafe {
+                    WindowFromPoint(POINT {
+                        x: x as i32,
+                        y: y as i32,
+                    })
+                })
+            };
+            keys::require_on_target(
+                events,
+                (cursor.x as f64, cursor.y as f64),
+                &allowed,
+                desktop_window_allowed(front),
+            )?;
         }
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_batch(front_layout);
         // Checked again before each typed character after the first (#939
         // review): Esc, a takeover, a held modifier or another window in
         // front stops the line within one pause.
-        let user_input = monitor::user_input_count;
+        let stop = self.stop.clone();
+        let user_input = || {
+            if stop.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                u64::MAX
+            } else {
+                monitor::user_input_count()
+            }
+        };
         // SAFETY: GetAsyncKeyState only reads key state.
         let modifiers =
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let on_target = |w: isize| match target {
+            Some(t) => owned_by(HWND(w as *mut _), t),
+            None if stop.is_some() => desktop_window_allowed(HWND(w as *mut _)),
+            None => true,
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(
             events,

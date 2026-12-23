@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# desktop, install, gitleaks, audit, workflows, leak-scan, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -173,20 +173,20 @@ jobs:
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
 
-  swift:
-    name: swift
-    runs-on: macos-latest
-    timeout-minutes: 40
+  desktop:
+    name: desktop
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Toolchain
+      - name: Build the React desktop
+        working-directory: app
         run: |
-          sw_vers
-          swift --version
-      - name: swift build and swift test
-        run: make ci-swift
+          npm.cmd ci
+          npm.cmd run build
+          npm.cmd audit --audit-level=high
 
   # A clean Mac, the way a user starts: one command, then the doctor. CI only:
   # it writes the app's settings, so `make ci` never runs it on a dev machine.
@@ -201,8 +201,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: One-command install (brain and Freefall.app, debug build)
-        run: scripts/install.sh --debug
+      - name: Install the brain
+        run: scripts/install.sh --brain
       - name: Doctor runs
         run: make doctor
 

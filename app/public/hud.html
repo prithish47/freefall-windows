@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'"/>
+  <title>Freefall activity</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#192219;color:#eef5e9;font:13px 'Segoe UI',sans-serif;overflow:hidden}
+    .bar{height:100vh;display:flex;align-items:center;gap:12px;padding:12px 15px;border:1px solid #526b43;border-radius:10px}
+    .dot{height:12px;width:12px;flex:0 0 12px;border-radius:50%;background:#c8f383;box-shadow:0 0 12px #c8f366}
+    strong{display:block;font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:235px}
+    small{display:block;color:#abbfa3;margin-top:4px;font-size:11px}
+  </style>
+</head>
+<body><div class="bar"><div class="dot" aria-hidden="true"></div><div><strong id="stage">Freefall is working</strong><small>Esc twice to stop</small></div></div><script src="./hud.js"></script></body>
+</html>

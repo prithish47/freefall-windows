@@ -199,6 +199,52 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn focused_secure(&mut self) -> Result<bool, String> {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+        // Read only focus and IsPassword properties, including ancestors. No
+        // names, text, values or accessibility tree are transmitted or stored.
+        // SAFETY: UIA's focus and raw tree walker on this COM thread.
+        unsafe {
+            let foreground = GetForegroundWindow();
+            if foreground.0.is_null() {
+                return Err("uia: no foreground window".into());
+            }
+            let focused = self.uia.GetFocusedElement().map_err(err("focused element"))?;
+            if !focused.CurrentHasKeyboardFocus().map_err(err("focus flag"))?.as_bool() {
+                return Err("uia: keyboard focus is unknown".into());
+            }
+            let walker = self.uia.RawViewWalker().map_err(err("focus walker"))?;
+            let root = self.uia.GetRootElement().map_err(err("desktop root"))?;
+            let mut element = focused.clone();
+            for _ in 0..MAX_DEPTH {
+                if self
+                    .uia
+                    .CompareElements(&element, &root)
+                    .map_err(err("compare focus"))?
+                    .as_bool()
+                {
+                    let current = self.uia.GetFocusedElement().map_err(err("recheck focus"))?;
+                    if foreground == GetForegroundWindow()
+                        && self
+                            .uia
+                            .CompareElements(&current, &focused)
+                            .map_err(err("recheck focus identity"))?
+                            .as_bool()
+                    {
+                        return Ok(false);
+                    }
+                    return Err("uia: focus changed while checking it".into());
+                }
+                if element.CurrentIsPassword().map_err(err("password flag"))?.as_bool() {
+                    return Ok(true);
+                }
+                element = walker.GetParentElement(&element).map_err(err("focus ancestor"))?;
+            }
+            Err("uia: focused element ancestry is too deep".into())
+        }
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();

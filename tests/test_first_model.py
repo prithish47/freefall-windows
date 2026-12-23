@@ -5,7 +5,6 @@ and the brain. A model that failed a safety check is never a default."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -14,8 +13,6 @@ from freefall import cli, first_model
 from freefall.config import Config, load_config
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_CHOICE = ROOT / "app/Sources/FreefallCore/ModelChoice.swift"
-BRAIN_LAUNCH = ROOT / "app/Sources/FreefallCore/BrainLaunch.swift"
 PICKS = json.loads((ROOT / "src/freefall/model_picks.json").read_text())
 
 
@@ -88,18 +85,15 @@ def test_vision_model_prefers_the_local_default_then_a_vision_name():
     assert first_model.vision_model(["llama3:8b", " "]) is None
 
 
-def test_the_app_uses_the_same_static_defaults_and_hints():
-    launch = BRAIN_LAUNCH.read_text()
-    for vendor, model in first_model.STATIC_DEFAULTS:
-        assert re.search(rf'vendor: "{vendor}".*?\n\s*defaultModel: "{re.escape(model)}"', launch), vendor
-    swift = MODEL_CHOICE.read_text()
-    hints = re.search(r"static let visionHints = \[(.*?)\]", swift, re.S).group(1)
-    assert tuple(re.findall(r'"([^"]+)"', hints)) == first_model.VISION_HINTS
-
-
-def test_the_app_bundle_carries_the_picks_file():
-    bundle = (ROOT / "app/scripts/bundle.sh").read_text()
-    assert "../src/freefall/model_picks.json" in bundle
+def test_the_desktop_uses_nvidia_with_local_safety_settings(monkeypatch):
+    for name in ("FREEFALL_PROVIDER", "FREEFALL_DECIDER", "FREEFALL_STT", "FREEFALL_OPENAI_COMPATIBLE_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = load_config(ROOT / "app/nvidia.toml")
+    assert cfg.provider == "openai-compatible:nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert cfg.base_url("openai-compatible") == "https://integrate.api.nvidia.com/v1"
+    assert cfg.key_envs["openai-compatible"][0] == "NVIDIA_API_KEY"
+    assert (cfg.decider, cfg.stt) == ("local", "off")
+    assert cfg.confirmations and cfg.risk_check == "mutating" and not cfg.drive_allowed
 
 
 @pytest.fixture
