@@ -310,7 +310,16 @@
         "changed_rect": {"type": "array", "items": {"type": "integer"}, "maxItems": 4},
         "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
         "windows": {"type": "integer", "minimum": 0},
-        "captured": {"type": "number", "description": "When the frame's pixels were captured, on the same client clock as the frame's ts and a command result's at (never later than ts). The brain counts a frame captured after an input's at as showing that input, even when it arrives before the acknowledgement, and never one captured before. Without it the brain counts frames that arrive after the acknowledgement."}
+        "captured": {"type": "number", "description": "When the frame's pixels were captured, on the same client clock as the frame's ts and a command result's at (never later than ts). The brain counts a frame captured after an input's at as showing that input, even when it arrives before the acknowledgement, and never one captured before. Without it the brain counts frames that arrive after the acknowledgement."},
+        "desktop": {
+          "type": "object", "additionalProperties": false,
+          "description": "Desktop context for consented full-screen Windows sessions advertising desktop.apps.",
+          "required": ["open_apps", "active_window"],
+          "properties": {
+            "open_apps": {"type": "array", "maxItems": 64, "items": {"type": "string"}},
+            "active_window": {"type": ["string", "null"]}
+          }
+        }
       },
       "examples": [{"seq": 17, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": []}, {"seq": 18, "width": 1280, "height": 800, "display": 1, "scale": 2, "changed_rect": [], "captured": 12.483}]
     },

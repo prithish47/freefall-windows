@@ -6,16 +6,17 @@ Type or speak a request. Freefall can interpret the current desktop, answer ques
 
 ![Freefall Windows desktop assistant with its single-prompt interface](assets/windows-desktop.png)
 
-**Experimental source preview.** The Windows desktop UI and native control pipeline are operational. Hosted vision depends on the availability of NVIDIA Build's free API.
+**Experimental source preview.** The Windows desktop UI supports local vision through Ollama and opt-in hosted vision through NVIDIA Build or Groq.
 
 ## Features
 
 - **Ask** — understand the current screen and respond without posting input.
 - **Do it** — use the native Windows controller to navigate apps, type, click, and scroll, with explicit permission for each task.
+- **Watch** — narrate changes on the primary display through the selected vision provider.
 - **Speak** — dictate a request using the installed Windows speech recognizer. Review the transcribed text before submitting it.
 - **Automatic screen scope** — works across apps on the primary display, with no app selection required.
 - **Desktop shortcut** — press `Ctrl+Shift+Space` to open Freefall or stop an active task. A floating activity indicator and tray menu remain available while it works.
-- **Hosted inference** — NVIDIA Nemotron 3.5 Super VL processes vision requests remotely. Model inference does not require a local GPU.
+- **Vision inference** — Run Qwen 3.5 4B on your computer with Ollama, or select a hosted model from NVIDIA Build or Groq.
 - **Safety controls** — local safety checks, separate confirmation for risky actions, password-manager masking, and interruption when the user takes control.
 
 ## Getting started
@@ -27,7 +28,7 @@ Type or speak a request. Freefall can interpret the current desktop, answer ques
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) for Python dependency management
 - [Rust](https://rustup.rs/) with the `x86_64-pc-windows-msvc` toolchain, Microsoft C++ Build Tools, and a Windows SDK
 - [Node.js](https://nodejs.org/) 22.12 or later, with npm
-- A free NVIDIA Build API key for hosted vision tasks
+- Ollama and Qwen 3.5 4B for local vision, or an NVIDIA Build or Groq API key for hosted vision
 
 ### Build from source
 
@@ -58,14 +59,15 @@ cd ..
 
 After the initial build, double-click `Launch Freefall.bat` from the repository root whenever you want to open the application.
 
-### Configure NVIDIA Build
+### Choose a vision provider
 
-1. Generate a development API key from [Nemotron 3.5 Super VL on NVIDIA Build](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/build).
-2. Launch Freefall and open **Settings**.
-3. Paste the key into the masked API key field and select **Save key**.
-4. Run **Check NVIDIA** to test text and synthetic-image requests separately.
+Open **Settings → Vision provider**.
 
-Freefall stores the key in Windows Credential Manager for your Windows account. The repository contains only the model identifier and endpoint configuration in [`app/nvidia.toml`](app/nvidia.toml).
+- **Ollama (local)** runs Qwen 3.5 4B on your computer without a provider usage quota. Install and start [Ollama for Windows](https://ollama.com/download/windows), then run `ollama pull qwen3.5:4b`. Select **Check Ollama** after the download.
+- **Groq** uses Qwen 3.8 27B. The listed free-plan limits are 100 requests per day and 8,000 tokens per minute. A single desktop task may use several requests. [Groq API keys](https://console.groq.com/keys) · [Groq free-plan limits](https://console.groq.com/docs/rate-limits)
+- **NVIDIA Build** uses Nemotron 3.5 Super VL. [NVIDIA Build API key](https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/build)
+
+For a hosted provider, paste its key into the masked field and select **Save key**. Freefall keeps each provider's key in a separate Windows Credential Manager entry. Run the connection check to test text and synthetic-image requests, then use **Vision test** to test a real capture of the harmless fixture.
 
 An offline demo is also available in Settings and works without an API key.
 
@@ -91,7 +93,7 @@ flowchart LR
     Bridge -->|Starts| Brain[Freefall Python brain]
     Bridge -->|Starts| Client[Rust Windows client]
     Client <-->|Authenticated loopback WebSocket| Brain
-    Brain -->|Vision and text| NVIDIA[NVIDIA Build]
+    Brain -->|Vision and text| Model[Selected vision provider]
     Brain --> Gate[Local safety checker]
     Client -->|Capture and approved input| Windows[Windows desktop]
 ```
@@ -103,13 +105,13 @@ flowchart LR
 | Brain and safety policies | `src/freefall/` |
 | Native Windows capture and input | `clients/windows/` |
 | Shared session, protocol, and control safeguards | `clients/core/` and `clients/protocol/` |
-| Hosted planner | `nvidia/nemotron-3.5-super-vl-120b-a12b` |
+| Vision providers | Ollama, NVIDIA Build, Groq |
 
-Electron manages the prompt, permissions, and task lifecycle. The Python brain streams planner commands from NVIDIA and checks them locally. The Rust client receives approved commands and performs screen capture and native input through Windows APIs.
+Electron manages the prompt, permissions, and task lifecycle. The Python brain streams planner commands from the selected provider and checks them locally. The Rust client receives approved commands and performs screen capture and native input through Windows APIs.
 
 ## Privacy and safety
 
-- Screen frames and task text are sent to NVIDIA after explicit consent. Speech dictation is performed through Windows speech recognition before the resulting text is submitted.
+- After explicit consent, Freefall sends screen frames, task text, open app names, and the active window title to the provider named in the dialog. Ollama processes the data on this computer. Speech dictation uses Windows speech recognition before the resulting text is submitted.
 - API credentials are stored in Windows Credential Manager and passed to the brain process. Keep keys out of task prompts and repository files.
 - The brain runs on loopback and authenticates its owning client.
 - Supported password-manager windows are masked in shared screen frames. Computer control also refuses actions directed at those windows.

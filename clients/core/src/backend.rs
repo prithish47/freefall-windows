@@ -3,7 +3,7 @@
 
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DesktopContext, DisplayInfo, Mode};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -66,6 +66,15 @@ pub trait Accessibility {
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
+    fn supports_app_open(&self) -> bool {
+        false
+    }
+    fn desktop_context(&self, _region: [f64; 4]) -> Option<DesktopContext> {
+        None
+    }
+    fn open_app(&mut self, _name: &str) -> Result<(String, String), String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(

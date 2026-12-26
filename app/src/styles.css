@@ -115,13 +115,36 @@ kbd { background: #242e23; border: 1px solid #465146; border-bottom-width: 2px; 
 .run-stage.error-stage { color: #ffb5b1; }
 .answer { padding: 14px 16px; border: 1px solid #354638; background: #152117; border-radius: 9px; }
 .answer > span { display: block; color: #bed6ab; font-size: 10px; font-weight: 650; margin-bottom: 7px; }
-.answer p { font-size: 14px; line-height: 1.7; color: #e3eae0; white-space: pre-wrap; margin: 5px 0; overflow-wrap: anywhere; }
+.answer-markdown { min-width: 0; font-size: 14px; line-height: 1.65; color: #e3eae0; overflow-wrap: anywhere; }
+.answer-markdown + .answer-markdown { margin-top: 14px; padding-top: 14px; border-top: 1px solid #354638; }
+.answer-markdown > * { margin: 0 0 10px; }
+.answer-markdown > :last-child { margin-bottom: 0; }
+.answer-markdown :is(h1, h2, h3, h4, h5, h6) { color: #edf3e8; font-size: 15px; line-height: 1.35; margin-top: 16px; margin-bottom: 6px; }
+.answer-markdown > :first-child { margin-top: 0; }
+.answer-markdown strong { color: #f0f5eb; }
+.answer-markdown :is(ul, ol) { padding-left: 1.5em; }
+.answer-markdown li + li { margin-top: 3px; }
+.answer-markdown li p { margin: 0; }
+.answer-markdown li::marker { color: #bed6ab; }
+.answer-markdown a { color: #c5dfa8; text-underline-offset: 3px; }
+.answer-markdown blockquote { padding-left: 12px; border-left: 3px solid #557354; color: #bacab5; }
+.answer-markdown blockquote p { margin: 0; }
+.answer-markdown code { font-family: Consolas, monospace; font-size: .9em; background: #26372a; border-radius: 4px; padding: 2px 4px; }
+.answer-markdown pre { padding: 10px 12px; overflow-x: auto; border: 1px solid #354638; border-radius: 7px; background: #101813; }
+.answer-markdown pre code { background: none; padding: 0; }
+.answer-markdown hr { border: 0; border-top: 1px solid #354638; }
+.answer-table { overflow-x: auto; }
+.answer-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.answer-table :is(th, td) { padding: 5px 9px; border: 1px solid #354638; }
+.answer-table th { background: #203023; color: #edf3e8; }
 .log-toggle { margin-top: 9px; padding: 6px 0; color: #a9bba0; font-size: 12px; background: none; border: 0; display: flex; align-items: center; gap: 6px; }
 .flip { transform: rotate(180deg); }
 .activity-log { font: 11px/1.7 Consolas, monospace; color: #b9c8b6; overflow-wrap: anywhere; border: 1px solid #364435; border-radius: 7px; padding: 10px; background: #111711; max-height: 200px; overflow-y: auto; }
 .settings-page { max-width: 650px; margin: 8px auto; }
 .settings-page .subtitle { margin-bottom: 26px; }
 .settings-card { margin: 0 0 16px; padding: 22px; }
+.provider-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; font-size: 13px; }
+.provider-field select { color-scheme: dark; padding: 8px 12px; border: 1px solid #414b40; border-radius: 8px; background: #121713; color: #edf2eb; font: inherit; }
 .card-title { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
 .card-title .feature-icon { margin: 0; }
 .card-title > div:nth-child(2) { flex: 1; min-width: 0; }

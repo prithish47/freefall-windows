@@ -33,6 +33,10 @@ pub struct ClientConfig {
     pub mode: Mode,
     pub scope: CaptureScope,
     pub drive_consent: bool,
+    pub desktop_controls: bool,
+    /// Watch mode: ask for the `desktop.watch` capability (dry-run narration
+    /// loop) instead of `desktop.ask` (one-shot screen answer).
+    pub watch: bool,
     pub confirm: ConfirmPolicy,
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
@@ -53,6 +57,8 @@ impl ClientConfig {
             mode: Mode::DryRun,
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
+            desktop_controls: false,
+            watch: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
@@ -289,6 +295,16 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.cfg.desktop_controls && self.b.input.supports_app_open() {
+            if target_app.is_none() {
+                capabilities.push("desktop.apps".into());
+            }
+            if self.cfg.watch && self.cfg.mode == Mode::DryRun {
+                capabilities.push("desktop.watch".into());
+            } else if self.cfg.mode == Mode::DryRun {
+                capabilities.push("desktop.ask".into());
+            }
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -412,6 +428,11 @@ impl<T: Transport> Client<T> {
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
+            desktop: if self.cfg.desktop_controls && !private {
+                self.b.input.desktop_context(plan.region)
+            } else {
+                None
+            },
         };
         self.send(ev::FRAME_META, &meta)?;
         self.frames.push_back((
@@ -579,6 +600,15 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            if result
+                .observed
+                .as_ref()
+                .and_then(|value| value.get("via"))
+                .and_then(Value::as_str)
+                == Some("windows-app")
+            {
+                self.capture_once()?;
+            }
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -791,9 +821,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). A Windows desktop launch is
+    /// limited to a consented full-screen Drive session.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -802,6 +832,12 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        }
+        if self.cfg.desktop_controls && self.cfg.mode == Mode::Drive && self.binding().is_none() {
+            let (app, title) = self.b.input.open_app(name)?;
+            return Ok(json!({
+                "via": "windows-app", "open": "app", "opened_app": app, "opened_window_title": title
+            }));
         }
         Err("bad_command: this client cannot open apps or folders yet".into())
     }

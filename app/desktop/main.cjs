@@ -4,6 +4,7 @@ const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const readline = require('node:readline');
+const providers = require('../vision-providers.json');
 
 const root = path.resolve(__dirname, '..', '..');
 const python = path.join(root, '.venv', 'Scripts', 'python.exe');
@@ -92,13 +93,26 @@ function validated(handler) {
   };
 }
 
+function providerId(id) {
+  if (typeof id !== 'string' || !Object.hasOwn(providers, id)) throw new Error('Choose a supported vision provider.');
+  return id;
+}
+
 async function consentFor(request) {
   const scope = request.kind === 'verify' ? 'the harmless Freefall test window' : 'your entire primary display';
   const drive = request.mode === 'drive';
+  const provider = providers[request.provider];
+  const recipient = provider.credential
+    ? `${provider.name} (${new URL(provider.endpoint).hostname})`
+    : 'Ollama on this computer (127.0.0.1)';
+  const desktopDetails = ['task', 'watch'].includes(request.kind) ? ', your open app names, and the active window title' : '';
+  const hostedScreen = provider.credential && desktopDetails
+    ? ' Close any documents or windows with sensitive information before sharing.' : '';
+  const watch = request.kind === 'watch';
   const result = await dialog.showMessageBox(window, {
     type: 'question', title: drive ? 'Allow Freefall to use your computer?' : 'Allow screen sharing?',
-    message: drive ? 'Let Freefall click and type for this task?' : `Share ${scope}?`,
-    detail: `Freefall will send screenshots of ${scope} and your task text to NVIDIA (integrate.api.nvidia.com). ${drive ? 'It may move the pointer, click, type and navigate between apps. Risky actions require a separate confirmation.' : 'It will only answer your question and will post no mouse or keyboard actions.'} Password-manager masking and the local safety checker stay on. Press Esc twice or Ctrl+Shift+Space to stop.`,
+    message: drive ? 'Let Freefall click and type for this task?' : watch ? 'Let Freefall watch and narrate what you are doing?' : `Share ${scope}?`,
+    detail: `Freefall will send screenshots of ${scope}${desktopDetails}, and your task text to ${recipient}.${hostedScreen} ${drive ? 'It may move the pointer, click, type and navigate between apps. Risky actions require a separate confirmation.' : watch ? 'It will only watch and narrate what you are doing, and will post no mouse or keyboard actions.' : 'It will only answer your question and will post no mouse or keyboard actions.'} Password-manager masking and the local safety checker stay on. Press Esc twice or Ctrl+Shift+Space to stop.`,
     buttons: ['Cancel', 'Allow and run'], defaultId: 0, cancelId: 0, noLink: true,
   });
   return result.response === 1;
@@ -163,8 +177,13 @@ async function confirmAction(child, event) {
 
 async function startRun(input) {
   if (running || confirming) throw new Error('A task is already running.');
-  if (!input || !['task', 'verify', 'demo'].includes(input.kind)) throw new Error('Choose a valid task.');
+  if (!input || !['task', 'verify', 'demo', 'watch'].includes(input.kind)) throw new Error('Choose a valid task.');
   const request = { action: 'run', kind: input.kind };
+  if (input.kind === 'watch') {
+    // Watch only narrates: dry-run, bounded session length.
+    request.mode = 'dry-run';
+    request.seconds = 1800;
+  }
   if (input.kind === 'task') {
     if (typeof input.task !== 'string' || !input.task.trim() || input.task.length > 4000) {
       throw new Error('Enter a task of 1–4000 characters.');
@@ -176,13 +195,18 @@ async function startRun(input) {
   confirming = true;
   try {
     if (request.kind !== 'demo') {
-      const status = await once({ action: 'status' });
-      if (!status.configured) throw new Error('Add your NVIDIA key in Settings first.');
+      request.provider = providerId(input.provider);
+      const status = await once({
+        action: 'status', provider: request.provider, task: request.task, mode: request.mode,
+      });
+      if (!status.configured) throw new Error(status.issue || `Add your ${providers[request.provider].name} key in Settings first.`);
+      if (request.kind === 'task' && status.mode === 'dry-run') request.mode = 'dry-run';
       if (!await consentFor(request)) return { started: false };
       request.consent = true;
       request.control_consent = request.mode === 'drive';
     }
     returnToWindow = request.kind === 'task';
+    if (request.kind !== 'demo') window.setContentProtection(true);
     if (returnToWindow) { window.hide(); updateHud('Starting Freefall'); showHud(); }
     let finished = false;
     const child = spawnBridge(request, event => {
@@ -207,12 +231,14 @@ async function startRun(input) {
       sendEvent({ event: 'idle' });
       updateTray();
       closeHud();
+      window?.setContentProtection(false);
       if (quitRequested) { app.quit(); return; }
       if (returnToWindow) showWindow();
       returnToWindow = false;
     });
-    return { started: true };
+    return { started: true, mode: request.mode };
   } catch (error) {
+    if (!running) window?.setContentProtection(false);
     if (returnToWindow && !running) { closeHud(); showWindow(); }
     returnToWindow = false;
     throw error;
@@ -220,19 +246,34 @@ async function startRun(input) {
 }
 
 function registerIpc() {
-  ipcMain.handle('freefall:status', validated(async () => ({ ...await once({ action: 'status' }), shortcutReady })));
-  ipcMain.handle('freefall:diagnose', validated(() => once({ action: 'diagnose' })));
+  ipcMain.handle('freefall:status', validated(async provider => ({
+    ...await once({ action: 'status', provider: providerId(provider) }), shortcutReady
+  })));
+  ipcMain.handle('freefall:diagnose', validated(provider => {
+    if (running || confirming) throw new Error('Finish the current task first.');
+    return once({ action: 'diagnose', provider: providerId(provider) });
+  }));
   ipcMain.handle('freefall:dictate', validated(() => {
     if (running || confirming) throw new Error('Finish the current task first.');
     return once({ action: 'dictate' });
   }));
-  ipcMain.handle('freefall:save-key', validated(key => {
+  ipcMain.handle('freefall:save-key', validated((provider, key) => {
     if (typeof key !== 'string' || key.length > 1024) throw new Error('Enter a valid key.');
-    return once({ action: 'save-key', key });
+    return once({ action: 'save-key', provider: providerId(provider), key });
   }));
   ipcMain.handle('freefall:start', validated(startRun));
   ipcMain.handle('freefall:stop', validated(stopRun));
-  ipcMain.handle('freefall:nvidia', validated(() => shell.openExternal('https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/build')));
+  ipcMain.handle('freefall:provider-key', validated(provider => {
+    const url = providers[providerId(provider)].keyUrl;
+    if (url) return shell.openExternal(url);
+  }));
+  ipcMain.handle('freefall:answer-link', validated(href => {
+    const url = typeof href === 'string' && href.length <= 4096 ? URL.parse(href) : null;
+    if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('This link can’t be opened.');
+    }
+    return shell.openExternal(url.href);
+  }));
 }
 
 function openWindow() {
@@ -242,7 +283,6 @@ function openWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true },
   });
-  window.setContentProtection(true);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (url !== pageUrl) event.preventDefault(); });
   window.once('ready-to-show', () => window.show());

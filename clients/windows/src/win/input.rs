@@ -355,6 +355,20 @@ impl WinInput {
 }
 
 impl Input for WinInput {
+    fn supports_app_open(&self) -> bool {
+        true
+    }
+
+    fn desktop_context(&self, region: [f64; 4]) -> Option<freefall_client_core::protocol::DesktopContext> {
+        Some(super::apps::context(region))
+    }
+
+    fn open_app(&mut self, name: &str) -> Result<(String, String), String> {
+        super::apps::open(name, || {
+            self.stop.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
+        })
+    }
+
     fn name(&self) -> &'static str {
         "win32"
     }

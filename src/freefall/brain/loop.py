@@ -259,6 +259,12 @@ class BrainConfig:
     # The model sees its own drawings in the screenshots (the client lets
     # the drawing layer into capture). The prompt says which marks are its own.
     draw_visible: bool = False
+    desktop_apps: bool = False
+    observe_only: bool = False
+    # Watch mode (desktop dry-run): narrate what the user is doing, frame
+    # after changed frame, until stopped. Handled in server/dispatch.py;
+    # the planner loop never plans in this mode.
+    watch: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
@@ -699,6 +705,7 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._opened_window_title: str | None = None
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -1822,6 +1829,7 @@ class Brain:
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
+            self._opened_window_title = res.opened_window_title
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
@@ -2098,7 +2106,13 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
-        context = build_context(**parts)
+        context = build_context(
+            **parts,
+            desktop=frame.meta.get("desktop") if self.cfg.desktop_apps else None,
+            opened_window=(self._opened, self._opened_window_title)
+            if self._opened and self._opened_window_title
+            else None,
+        )
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
@@ -2114,6 +2128,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            desktop_apps=self.cfg.desktop_apps and not self.cfg.dry_run,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -2919,6 +2934,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._opened_window_title = None
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:

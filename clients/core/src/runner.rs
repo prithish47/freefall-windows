@@ -44,6 +44,9 @@ pub struct Args {
     /// Send password manager windows as they are (`--show-password-managers`);
     /// by default every frame blacks them out.
     pub show_password_managers: bool,
+    /// Watch mode (`--watch`, desktop dry-run only): the brain narrates what
+    /// the user is doing, frame after changed frame, and posts no input.
+    pub watch: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -57,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         yes: false,
         desktop: false,
         show_password_managers: false,
+        watch: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -70,6 +74,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--desktop" => a.desktop = true,
+            "--watch" => a.watch = true,
             "--show-password-managers" => a.show_password_managers = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -88,6 +93,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             || !matches!(a.mode, Mode::Drive | Mode::DryRun))
     {
         return Err("desktop mode requires Windows, explicit consent, a task and password-manager masking".into());
+    }
+    // Watch only narrates: it needs the desktop consent flow and dry-run's
+    // nothing-posted guarantee.
+    if a.watch && !(a.desktop && a.mode == Mode::DryRun) {
+        return Err("--watch needs --desktop --mode dry-run".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -256,6 +266,8 @@ pub fn run_with_controls(
         return Err("drive requires desktop consent".into());
     }
     cfg.mode = a.mode;
+    cfg.watch = a.watch;
+    cfg.desktop_controls = a.desktop;
     cfg.drive_consent = a.mode == Mode::Drive && a.desktop && verified;
     cfg.hide_password_managers = !a.show_password_managers;
     if let Some(name) = &a.private {
@@ -332,6 +344,13 @@ pub fn run_with_controls(
     // for error paths; this one reports what was released).
     let released = c.release_input();
     for r in &c.results {
+        if r.ok
+            && let Some(values) = r.observed.as_ref()
+            && values.get("via").and_then(serde_json::Value::as_str) == Some("windows-app")
+            && let Some(app) = values.get("opened_app").and_then(serde_json::Value::as_str)
+        {
+            output(format!("Opened app: {app}"));
+        }
         output(format!(
             "{} ok={} {}",
             r.cmd_id,
@@ -412,7 +431,10 @@ fn wait_for_task_progress<T: Transport>(
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
         match &event {
             Some(BrainEvent::Label(label)) => output(format!("desktop.status: {}", label.label)),
-            Some(BrainEvent::Say(say)) => output(format!("say: {}", say.text)),
+            Some(BrainEvent::Say(say)) => output(format!(
+                "desktop.answer: {}",
+                serde_json::Value::String(say.text.clone())
+            )),
             _ => {}
         }
         if c.stopped() {

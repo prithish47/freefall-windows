@@ -750,6 +750,20 @@ class Session:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        desktop = d.get("desktop")
+                        if (
+                            "desktop.apps" in self.capabilities
+                            and not self.private_capture
+                            and isinstance(desktop, dict)
+                        ):
+                            apps = desktop.get("open_apps")
+                            title = desktop.get("active_window")
+                            f.meta["desktop"] = {
+                                "open_apps": [name[:80] for name in apps[:64] if isinstance(name, str)]
+                                if isinstance(apps, list)
+                                else [],
+                                "active_window": title[:256] if isinstance(title, str) else "",
+                            }
                         # When the pixels were captured (client clock). Only a
                         # real time at or before the frame's own `ts` counts:
                         # _settle trusts it to place the frame after an input.
@@ -1027,6 +1041,9 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                desktop_apps="desktop.apps" in self.capabilities and not self.private_capture,
+                observe_only="desktop.ask" in self.capabilities and self.mode == "dry-run",
+                watch="desktop.watch" in self.capabilities and self.mode == "dry-run",
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it

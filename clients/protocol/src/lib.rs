@@ -202,6 +202,12 @@ pub struct SessionCreate {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DesktopContext {
+    pub open_apps: Vec<String>,
+    pub active_window: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FrameMeta {
     pub seq: u32,
     pub width: u32,
@@ -219,6 +225,8 @@ pub struct FrameMeta {
     /// showing it, even when the frame arrives before the acknowledgement.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captured: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<DesktopContext>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

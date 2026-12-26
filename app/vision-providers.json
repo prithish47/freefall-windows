@@ -1,0 +1,28 @@
+{
+  "nvidia": {
+    "name": "NVIDIA Build",
+    "modelLabel": "Nemotron 3.5 Super VL",
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "endpoint": "https://integrate.api.nvidia.com/v1",
+    "keyUrl": "https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b/build",
+    "credential": "Freefall Local NVIDIA Build",
+    "probeOptions": {"chat_template_kwargs": {"enable_thinking": false}}
+  },
+  "groq": {
+    "name": "Groq",
+    "modelLabel": "Qwen 3.8 27B",
+    "model": "qwen/qwen3.8-27b",
+    "endpoint": "https://api.groq.com/openai/v1",
+    "keyUrl": "https://console.groq.com/keys",
+    "credential": "Freefall Local Groq",
+    "reasoningEffort": "none",
+    "maxTokens": 1024
+  },
+  "ollama": {
+    "name": "Ollama (local)",
+    "modelLabel": "Qwen 3.5 4B",
+    "model": "qwen3.5:4b",
+    "endpoint": "http://127.0.0.1:11434/v1",
+    "probeOptions": {"reasoning_effort": "none", "think": false}
+  }
+}
